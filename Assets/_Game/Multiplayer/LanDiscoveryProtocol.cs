@@ -7,7 +7,7 @@ namespace TankGame.Multiplayer
     /// <summary>Small fixed-endian, bounded discovery protocol, separate from gameplay messages.</summary>
     public static class LanDiscoveryProtocol
     {
-        public const byte Version = 3;
+        public const byte Version = 6;
         public const int MaximumPacketSize = 160;
         private const uint Magic = 0x444E414C; // LAND
         private const uint Game = 0x54415254; // Application-specific Tank Artillery MVP identifier.

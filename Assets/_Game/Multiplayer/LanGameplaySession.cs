@@ -7,6 +7,7 @@ using TankGame.Projectiles;
 using TankGame.Tank;
 using TankGame.Terrain;
 using TankGame.Testing;
+using TankGame.Data;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -37,15 +38,19 @@ namespace TankGame.Multiplayer
         private bool used;
         private bool quitting;
         private GameObject replicaProjectile;
+        private Transform replicaVisual;
+        private ulong replicaShot;
         private readonly List<GameObject> replicaEffects = new List<GameObject>();
         public NgoMultiplayerService Service => service;
         public TankGameNetworkAdapter Adapter => adapter;
         public TankGameStateStream Stream => stream;
         public LanAimStream AimStream { get; private set; }
         public LanAimPresentation AimPresentation { get; private set; }
+        public LanRematchController Rematch { get; private set; }
 
         private void Awake()
         {
+            Rematch = gameObject.AddComponent<LanRematchController>(); Rematch.Initialize(this);
             AimStream = gameObject.AddComponent<LanAimStream>(); AimStream.Initialize(service, adapter, playerZero.GetComponent<TankAim>(), playerOne.GetComponent<TankAim>());
             AimPresentation = gameObject.AddComponent<LanAimPresentation>(); AimPresentation.Initialize(this, AimStream, aimPivotZero, aimPivotOne);
             bootstrap.enabled = false; ai.enabled = false;
@@ -53,10 +58,16 @@ namespace TankGame.Multiplayer
             diagnostics.enabled = false;
             SetSimulation(false);
             foreach (var button in gameObject.scene.GetRootGameObjects())
-                foreach (var control in button.GetComponentsInChildren<Button>(true)) control.interactable = false;
+                foreach (var control in button.GetComponentsInChildren<Button>(true)) control.gameObject.SetActive(false);
             stream.SnapshotReceived += OnSnapshot;
             stream.PresentationReceived += OnPresentation;
             stream.ObservationReset += ResetObservation;
+        }
+
+        private void Update()
+        {
+            if (service.IsHost && flow.IsRealTime && game.CurrentState == MatchState.TurnActive)
+                flow.SetPaused(!adapter.HasPlayingPeers);
         }
 
         private void SetSimulation(bool enabled)
@@ -112,19 +123,36 @@ namespace TankGame.Multiplayer
 
         public void Disconnect() => service.Disconnect();
 
-        /// <summary>Only the connected host can explicitly restart a completed, non-aborted match.</summary>
-        public bool RestartMatch()
+        internal Vector2 ConstrainLocalAim(Vector2 direction) => (adapter.LocalPlayerIndex == 1 ? playerOne : playerZero)
+            .GetComponent<TankAim>().ConstrainWorldDirection(direction);
+        internal TrajectoryShot PreviewLocalShot(Vector2 direction, float power)
         {
-            if (!service.IsHost || !service.IsConnected || adapter.SessionAborted || game.CurrentState != MatchState.MatchEnded)
+            int slot = adapter.LocalPlayerIndex;
+            if (slot < 0 || !adapter.CanSubmit) throw new InvalidOperationException("Only the local active player can preview a shot.");
+            var tank = slot == 0 ? playerZero : playerOne;
+            var selected = service.IsHost ? tank.GetComponent<TankGame.Weapons.WeaponController>().CurrentWeapon
+                : WeaponCatalog.Get(slot == 0 ? stream.Latest.PlayerZero.WeaponIndex : stream.Latest.PlayerOne.WeaponIndex);
+            return TrajectoryShot.From(selected,
+                tank.GetComponent<TankAim>(), bootstrap.MuzzleAt(slot), direction, power);
+        }
+
+        /// <summary>Legacy host entry point now offers consent; both players must agree before restart.</summary>
+        public bool RestartMatch() => service.IsHost && Rematch.RequestRematch();
+
+        internal bool StartAgreedRematch()
+        {
+            if (!service.IsHost || !service.IsConnected || adapter.SessionAborted || !adapter.HasPlayingPeers
+                || !Rematch.IsStarting || !Rematch.HostReady || !Rematch.ClientReady || game.CurrentState != MatchState.MatchEnded)
                 return false;
-            foreach (var projectile in FindObjectsByType<Projectile>())
-                if (projectile.gameObject.scene == gameObject.scene)
-                {
-                    projectile.gameObject.SetActive(false);
-                    Destroy(projectile.gameObject);
-                }
+            ResetLocalInput();
             bootstrap.RestartTestMatch();
             return true;
+        }
+
+        private void ResetLocalInput()
+        {
+            foreach (var root in gameObject.scene.GetRootGameObjects())
+                foreach (var control in root.GetComponentsInChildren<GameplayTouchControls>(true)) control.ResetForMatch();
         }
 
         private void OnPresentation(GameplayPresentationEvent entry)
@@ -136,11 +164,11 @@ namespace TankGame.Multiplayer
                 return;
             }
             if (entry.IsReplay) return;
-            var presentation = playerZero.GetComponent<TankGame.Weapons.WeaponController>()
-                .CurrentWeapon.ProjectilePrefab.GetComponent<ProjectilePresentation>();
+            var presentation = WeaponCatalog.Get(entry.WeaponIndex).ProjectilePrefab.GetComponent<ProjectilePresentation>();
             if (presentation == null || presentation.ExplosionVisual == null) return;
             var effect = Instantiate(presentation.ExplosionVisual, entry.Position, Quaternion.identity);
             UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(effect, gameObject.scene);
+            effect.transform.localScale *= Mathf.Clamp(entry.Radius * .65f, .8f, 1.75f);
             var animator = effect.GetComponent<Animator>();
             animator.Play("Base Layer.Explode", 0, 0f); animator.Update(0f);
             replicaEffects.RemoveAll(value => value == null);
@@ -151,6 +179,7 @@ namespace TankGame.Multiplayer
         private void ResetObservation()
         {
             if (quitting || !isActiveAndEnabled || service == null || service.IsHost) return;
+            ResetLocalInput();
             if (replicaProjectile != null) Destroy(replicaProjectile);
             foreach (var effect in replicaEffects) if (effect != null) Destroy(effect);
             replicaEffects.Clear();
@@ -167,17 +196,44 @@ namespace TankGame.Multiplayer
                 ApplyPose(playerOne.transform, aimPivotOne, state.PlayerOne);
                 if (state.ProjectileActive)
                 {
-                    if (replicaProjectile == null)
+                    if (replicaProjectile == null || replicaShot != state.Shot)
                     {
+                        if (replicaProjectile != null) Destroy(replicaProjectile);
                         replicaProjectile = new GameObject("Authoritative projectile display");
+                        replicaVisual = null;
                         UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(replicaProjectile, gameObject.scene);
-                        var sprite = replicaProjectile.AddComponent<SpriteRenderer>();
-                        sprite.sprite = projectileSprite; sprite.sortingOrder = 20;
-                        replicaProjectile.transform.localScale = Vector3.one * 0.25f;
+                        replicaShot = state.Shot;
+                        var prefab = WeaponCatalog.Get(state.ProjectileWeapon).ProjectilePrefab;
+                        var presentation = prefab.GetComponent<ProjectilePresentation>();
+                        replicaProjectile.transform.localScale = prefab.transform.localScale;
+                        // Copy renderers only. A client replica never instantiates projectile physics or damage scripts.
+                        foreach (var source in prefab.GetComponentsInChildren<SpriteRenderer>())
+                        {
+                            var visual = new GameObject(source.name); visual.transform.SetParent(replicaProjectile.transform, false);
+                            visual.transform.localPosition = prefab.transform.InverseTransformPoint(source.transform.position);
+                            visual.transform.localRotation = Quaternion.Inverse(prefab.transform.rotation) * source.transform.rotation;
+                            visual.transform.localScale = new Vector3(source.transform.lossyScale.x / prefab.transform.lossyScale.x,
+                                source.transform.lossyScale.y / prefab.transform.lossyScale.y, 1);
+                            var sprite = visual.AddComponent<SpriteRenderer>(); sprite.sprite = source.sprite;
+                            sprite.enabled = source.enabled;
+                            sprite.color = source.color; sprite.sharedMaterial = source.sharedMaterial;
+                            sprite.sortingLayerID = source.sortingLayerID; sprite.sortingOrder = source.sortingOrder;
+                            sprite.flipX = source.flipX; sprite.flipY = source.flipY;
+                            if (presentation != null && source.transform == presentation.Visual)
+                            {
+                                replicaVisual = visual.transform;
+                                replicaVisual.localScale = Vector3.one * (ProjectilePresentation.DisplayScale(source, false)
+                                    / Mathf.Max(.01f, Mathf.Abs(prefab.transform.localScale.x)));
+                            }
+                        }
+                        if (replicaProjectile.GetComponentsInChildren<SpriteRenderer>().Length == 0)
+                            replicaProjectile.AddComponent<SpriteRenderer>().sprite = projectileSprite;
                     }
                     replicaProjectile.transform.position = state.ProjectilePosition;
-                    replicaProjectile.transform.rotation = Quaternion.Euler(0, 0,
-                        Mathf.Atan2(state.ProjectileVelocity.y, state.ProjectileVelocity.x) * Mathf.Rad2Deg);
+                    replicaProjectile.transform.rotation = Quaternion.Euler(0, 0, state.ProjectileRotation);
+                    if (replicaVisual != null && state.ProjectileVelocity.sqrMagnitude > .000001f)
+                        replicaVisual.rotation = Quaternion.Euler(0, 0,
+                            Mathf.Atan2(state.ProjectileVelocity.y, state.ProjectileVelocity.x) * Mathf.Rad2Deg);
                 }
                 else if (replicaProjectile != null) Destroy(replicaProjectile);
             }
@@ -187,7 +243,7 @@ namespace TankGame.Multiplayer
             enemyLabel.text = "ENEMY " + Mathf.RoundToInt(enemyFill.fillAmount * 100) + "%";
             turnLabel.text = state.State == MatchState.MatchEnded
                 ? state.Outcome == -2 ? "MATCH ENDED" : state.Outcome == -1 ? "DRAW" : "PLAYER " + state.Outcome + " WINS"
-                : state.State == MatchState.TurnActive ? "PLAYER " + state.CurrentPlayer + " TURN" : state.State.ToString();
+                : state.State == MatchState.TurnActive ? state.CurrentPlayer == -1 ? "LIVE BATTLE" : "PLAYER " + state.CurrentPlayer + " TURN" : state.State.ToString();
         }
 
         private static void ApplyPose(Transform root, Transform aimPivot, NetworkTankState state)

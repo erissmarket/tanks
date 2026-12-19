@@ -2,6 +2,7 @@ using System.Collections;
 using TankGame.AI;
 using TankGame.Core;
 using TankGame.Multiplayer;
+using TankGame.Projectiles;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
@@ -31,7 +32,10 @@ namespace TankGame.Presentation
                 if (root.GetComponentInChildren<GameSceneNavigation>(true) != null) return;
             var navigation = new GameObject("Session navigation");
             SceneManager.MoveGameObjectToScene(navigation, scene);
-            navigation.AddComponent<GameSceneNavigation>();
+            navigation.AddComponent<ProjectileBoundary>();
+            var owner = navigation.AddComponent<GameSceneNavigation>();
+            navigation.AddComponent<MatchResultPanel>().Initialize(owner);
+            navigation.AddComponent<WeaponSelectionPanel>();
         }
 
         internal static AsyncOperation Load(string path)
@@ -56,9 +60,13 @@ namespace TankGame.Presentation
             foreach (var input in FindObjectsByType<IntegratedInput>()) input.enabled = false;
             foreach (var ai in FindObjectsByType<SimpleArtilleryAI>()) ai.enabled = false;
             foreach (var panel in FindObjectsByType<LanGameplayPanel>()) panel.enabled = false;
+            foreach (var rematch in FindObjectsByType<LanRematchController>()) rematch.enabled = false;
             foreach (var controls in FindObjectsByType<GameplayTouchControls>()) controls.enabled = false;
             foreach (var flow in FindObjectsByType<MatchFlowController>())
-                if (flow.isActiveAndEnabled) flow.EndMatch();
+            {
+                var game = MatchResultPanel.FindInScene<GameManager>(flow.gameObject.scene);
+                if (flow.isActiveAndEnabled && game != null && game.CurrentState != MatchState.None) flow.EndMatch();
+            }
             var services = FindObjectsByType<NgoMultiplayerService>();
             foreach (var service in services) service.Disconnect();
             double deadline = Time.realtimeSinceStartupAsDouble + 5;
@@ -75,12 +83,14 @@ namespace TankGame.Presentation
 
         private void Update()
         {
-            if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame) ReturnToMenu();
+            if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
+            { var panel=FindAnyObjectByType<BattleInterface>();if(panel!=null)panel.TogglePause();else ReturnToMenu(); }
         }
 
         private void OnGUI()
         {
-            Rect safe = Screen.safeArea;
+            if (FindAnyObjectByType<BattleInterface>() != null) return;
+            Rect safe = HudSafeArea.ScreenRect;
             if (safe.width <= 0 || safe.height <= 0) return;
             var previous = GUI.matrix;
             GUI.matrix = Matrix4x4.TRS(new Vector3(safe.x, Screen.height - safe.yMax), Quaternion.identity,

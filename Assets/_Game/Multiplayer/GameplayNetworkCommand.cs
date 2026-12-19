@@ -3,7 +3,7 @@ using Unity.Netcode;
 
 namespace TankGame.Multiplayer
 {
-    public enum GameplayNetworkAction : byte { Move, Stop, Aim, Fire, AimPower }
+    public enum GameplayNetworkAction : byte { Move, Stop, Aim, Fire, AimPower, SelectWeapon, UseItem, Surrender }
     public enum GameplayCommandResult : byte
     {
         Accepted, Malformed, Unavailable, NotOwner, WrongTurn, Stale, InvalidValue, GameplayRejected
@@ -12,9 +12,9 @@ namespace TankGame.Multiplayer
     /// <summary>Intent only. Session and turn tokens are supplied by the host.</summary>
     public readonly struct GameplayNetworkCommand
     {
-        public const byte ProtocolVersion = 3;
+        public const byte ProtocolVersion = 12;
         public const int WireSize = 39;
-        public const string MessageName = "TankGame.Command.v3";
+        public const string MessageName = "TankGame.Command.v6";
         public readonly byte Version;
         public readonly ulong Session, Turn, Sequence;
         public readonly byte PlayerIndex;
@@ -33,6 +33,9 @@ namespace TankGame.Multiplayer
             if (!float.IsFinite(X) || !float.IsFinite(Y) || !float.IsFinite(Power) || Power < 0f || Power > 1f) return false;
             switch (Action)
             {
+                case GameplayNetworkAction.UseItem: return X >= 0 && X <= 2 && X == (int)X && Y == 0;
+                case GameplayNetworkAction.Surrender: return X == 0 && Y == 0;
+                case GameplayNetworkAction.SelectWeapon: return X >= 0 && X < TankGame.Data.WeaponCatalog.Count && X == (int)X && Y == 0;
                 case GameplayNetworkAction.Move: return X >= -1f && X <= 1f && Y == 0f;
                 case GameplayNetworkAction.Stop: return X == 0f && Y == 0f;
                 case GameplayNetworkAction.Aim: return X >= 0f && X <= 90f && Y == 0f;

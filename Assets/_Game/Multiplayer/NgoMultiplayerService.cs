@@ -23,6 +23,7 @@ namespace TankGame.Multiplayer
         }
 
         public MultiplayerState State { get; private set; }
+        public string LastDisconnectReason { get; private set; } = "";
         /// <summary>True until asynchronous shutdown and manager disposal finish.</summary>
         public bool IsRunning => State != MultiplayerState.Stopped;
         public bool IsHost => State != MultiplayerState.Stopping && manager != null && manager.IsHost;
@@ -61,6 +62,7 @@ namespace TankGame.Multiplayer
         public void Disconnect()
         {
             if (State == MultiplayerState.Stopped || State == MultiplayerState.Stopping) return;
+            if (string.IsNullOrEmpty(LastDisconnectReason)) LastDisconnectReason = "Disconnected.";
             ChangeState(MultiplayerState.Stopping);
         }
 
@@ -78,6 +80,7 @@ namespace TankGame.Multiplayer
                 throw new InvalidOperationException("A session is already starting, running, or stopping.");
 
             State = MultiplayerState.Starting;
+            LastDisconnectReason = "";
             shutdownRequested = false;
             destroyingManager = false;
             failureReported = false;
@@ -152,6 +155,7 @@ namespace TankGame.Multiplayer
 
         private void Fail(string reason)
         {
+            LastDisconnectReason = reason;
             Disconnect();
             if (failureReported) return;
             failureReported = true;

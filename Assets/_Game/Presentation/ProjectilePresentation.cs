@@ -10,33 +10,59 @@ namespace TankGame.Presentation
         [SerializeField] private GameObject explosionVisual = null;
         private Rigidbody2D body;
         private Projectile projectile;
-        private bool impactShown;
+        private bool impactShown, sized;
+
+        internal static float DisplayScale(SpriteRenderer source, bool fragment)
+        {
+            if (source == null || source.sprite == null) return 1f;
+            var size = source.sprite.bounds.size;
+            return (fragment ? .58f : 1.05f) / Mathf.Max(.01f, Mathf.Max(size.x, size.y));
+        }
         public GameObject ExplosionVisual => explosionVisual;
+        public Transform Visual => visual;
 
         private void Awake()
         {
             body = GetComponent<Rigidbody2D>();
             projectile = GetComponent<Projectile>();
+            projectile.Completed += OnCompleted;
         }
 
         private void LateUpdate()
         {
+            if (!sized && projectile.IsInitialized && visual != null)
+            {
+                float parentScale = visual.parent != null ? Mathf.Abs(visual.parent.lossyScale.x) : 1;
+                visual.localScale = Vector3.one * (DisplayScale(visual.GetComponent<SpriteRenderer>(), projectile.IsFragment)
+                    / Mathf.Max(.01f, parentScale));
+                sized = true;
+            }
             Vector2 velocity = body.linearVelocity;
-            if (velocity.sqrMagnitude > 0.000001f)
+            if (visual != null && velocity.sqrMagnitude > 0.000001f)
                 visual.rotation = Quaternion.Euler(0f, 0f, Mathf.Atan2(velocity.y, velocity.x) * Mathf.Rad2Deg);
         }
 
-        private void OnCollisionEnter2D(Collision2D collision)
+        private void OnCompleted(Projectile completed)
         {
-            if (impactShown || !projectile.IsInitialized) return;
+            if (impactShown || !completed.HasImpacted || explosionVisual == null) return;
             impactShown = true;
-            Vector2 position = collision.contactCount > 0 ? collision.GetContact(0).point : (Vector2)transform.position;
-            GameObject effect = Instantiate(explosionVisual, position, Quaternion.identity);
-            Animator animator = effect.GetComponent<Animator>();
-            animator.Play("Base Layer.Explode", 0, 0f);
-            animator.Update(0f);
-            // Uses scaled time like the animator; the art clip stops at 0.5833333 seconds.
-            Destroy(effect, 0.6f);
+            ShowExplosion(completed.ImpactPosition, completed.ExplosionRadius);
         }
+
+        internal void ShowExplosion(Vector2 position, float radius)
+        {
+            if (explosionVisual == null) return;
+            GameObject effect = Instantiate(explosionVisual, position, Quaternion.identity);
+            effect.transform.localScale *= Mathf.Clamp(radius * .65f, .8f, 1.75f);
+            var animator = effect.GetComponent<Animator>();
+            if (animator != null)
+            {
+                animator.Play("Base Layer.Explode", 0, 0f);
+                animator.Update(0f);
+            }
+            Destroy(effect, .65f);
+        }
+
+        private void OnDestroy() { if (projectile != null) projectile.Completed -= OnCompleted; }
     }
 }

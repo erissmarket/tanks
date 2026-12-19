@@ -28,6 +28,11 @@ namespace TankGame.Testing
         public bool CanRestart => gameManager != null && gameManager.CurrentState == MatchState.MatchEnded;
         public bool CanIssueActions => gameManager != null && gameManager.CurrentState == MatchState.TurnActive;
 
+        internal BackendTestPlayerController PlayerAt(int index) => index == 0 ? playerZero : index == 1 ? playerOne
+            : throw new ArgumentOutOfRangeException(nameof(index));
+        internal Transform MuzzleAt(int index) => index == 0 ? playerZeroMuzzle : index == 1 ? playerOneMuzzle
+            : throw new ArgumentOutOfRangeException(nameof(index));
+
         private void Start()
         {
             if (gameManager == null || turnManager == null || matchFlow == null || gameplayActions == null
@@ -38,6 +43,7 @@ namespace TankGame.Testing
             playerOneStartPosition = playerOne.transform.position;
             playerZeroStartRotation = playerZero.GetComponent<Rigidbody2D>().rotation;
             playerOneStartRotation = playerOne.GetComponent<Rigidbody2D>().rotation;
+            GetComponent<BattleSession>()?.PrepareMatch();
             InitializePlayer(playerZero, 0);
             InitializePlayer(playerOne, 1);
             matchFlow.Initialize(gameManager, turnManager, playerZero, playerOne);
@@ -53,7 +59,15 @@ namespace TankGame.Testing
         {
             if (!CanRestart)
                 throw new InvalidOperationException("Restart BackendTest only after MatchEnded.");
+            // A manually ended match can still have a detached projectile in flight.
+            foreach (var projectile in FindObjectsByType<TankGame.Projectiles.Projectile>())
+                if (projectile.gameObject.scene == gameObject.scene)
+                {
+                    projectile.gameObject.SetActive(false);
+                    Destroy(projectile.gameObject);
+                }
             if (terrain != null) terrain.ResetSurface();
+            GetComponent<BattleSession>()?.PrepareMatch();
             RestorePlayer(playerZero, playerZeroStartPosition, playerZeroStartRotation, playerZeroDefaultAim);
             RestorePlayer(playerOne, playerOneStartPosition, playerOneStartRotation, playerOneDefaultAim);
             Physics2D.SyncTransforms();

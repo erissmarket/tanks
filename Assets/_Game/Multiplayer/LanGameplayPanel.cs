@@ -15,6 +15,8 @@ namespace TankGame.Multiplayer
         private Vector2 roomScroll;
         private string ip = "", port = "7777", status = "Choose HOST or CONNECT";
         private GameplayTouchControls controls;
+        private TrajectoryPreview preview;
+        private bool loadingSession;
         private int editingField;
         private TouchScreenKeyboard keyboard;
         private GUIStyle labelStyle, buttonStyle, fieldStyle;
@@ -35,16 +37,23 @@ namespace TankGame.Multiplayer
             controls.Bind(() => session.Adapter.CanSubmit && session.Stream.Latest != null && keyboard == null,
                 value => Run(() => session.Adapter.Move(value)), () => Run(session.Adapter.Stop),
                 (direction, power) => Run(() => session.Adapter.Aim(direction, power)), () => Run(Fire),
-                direction => AimPowerJoystick.Constrain(direction, session.Adapter.LocalPlayerIndex == 1, ObservedTank().Rotation),
+                direction => session.ConstrainLocalAim(direction),
                 () => (Vector2)(Quaternion.Euler(0, 0, ObservedTank().Rotation) * new Vector2(
                     (session.Adapter.LocalPlayerIndex == 1 ? -1 : 1) * Mathf.Cos(ObservedTank().Aim * Mathf.Deg2Rad),
                     Mathf.Sin(ObservedTank().Aim * Mathf.Deg2Rad))),
-                () => ObservedTank().MovementRemaining, true, () => Run(() => session.Adapter.CommitAim(controls.Direction, controls.Power)));
+                () => ObservedTank().MovementRemaining, true, () => Run(() => session.Adapter.CommitAim(controls.Direction, controls.Power)),
+                () => session.Adapter.SessionToken ^ (session.Adapter.TurnToken * 397UL) ^ (ulong)(session.Adapter.LocalPlayerIndex + 1),
+                reload: ReloadRemaining, splitLayout: true);
+            if (preview == null) preview = gameObject.AddComponent<TrajectoryPreview>();
+            preview.enabled = true;
+            preview.Bind(() => session.Adapter.CanSubmit && session.Stream.Latest != null && keyboard == null && controls.CanInteract,
+                () => session.PreviewLocalShot(controls.Direction, controls.Power));
         }
         private void OnDisable()
         {
             StopMovement();
             if (controls != null) controls.enabled = false;
+            if (preview != null) preview.enabled = false;
             session.Adapter.CommandProcessed -= OnCommand;
             if (keyboard != null) keyboard.active = false;
             browser.Error -= OnDiscoveryError;
@@ -88,14 +97,14 @@ namespace TankGame.Multiplayer
                 buttonStyle = new GUIStyle(GUI.skin.button) { fontSize = 22 };
                 fieldStyle = new GUIStyle(GUI.skin.textField) { fontSize = 24 };
             }
-            Rect safe = Screen.safeArea;
+            Rect safe = HudSafeArea.ScreenRect;
             float scale = Mathf.Min(safe.width / 1000f, safe.height / 600f);
             if (scale <= 0f) return;
             Matrix4x4 previousMatrix = GUI.matrix;
             bool previousEnabled = GUI.enabled;
             GUI.matrix = Matrix4x4.TRS(new Vector3(safe.x, Screen.height - safe.yMax, 0), Quaternion.identity,
                 new Vector3(scale, scale, 1));
-            GUILayout.BeginArea(new Rect(8, 8, 360, 584), GUI.skin.box);
+            GUILayout.BeginArea(new Rect(8, 8, 360, session.Service.ConnectedClientCount >= 2 || session.Adapter.IsLiveBattle ? 245 : 584), GUI.skin.box);
             roomScroll = GUILayout.BeginScrollView(roomScroll);
             GUILayout.Label("LAN rooms / Wi-Fi or hotspot", labelStyle);
             GUI.enabled = !session.Service.IsRunning && keyboard == null;
@@ -138,20 +147,18 @@ namespace TankGame.Multiplayer
             GUILayout.BeginHorizontal();
             GUI.enabled = session.Service.IsRunning;
             if (Button("DISCONNECT")) { StopMovement(); session.Disconnect(); }
-            GUI.enabled = !session.Service.IsRunning;
-            if (Button("NEW SESSION")) SceneManager.LoadScene(gameObject.scene.name);
+            GUI.enabled = !session.Service.IsRunning && !loadingSession;
+            if (Button("NEW SESSION")) { loadingSession = true; GameSceneNavigation.Load(gameObject.scene.path); }
             GUILayout.EndHorizontal();
-            GUI.enabled = session.Service.IsHost && !session.Adapter.SessionAborted
-                && session.Stream.Latest != null && session.Stream.Latest.State == TankGame.Core.MatchState.MatchEnded;
-            if (Button("RESTART MATCH")) Run(session.RestartMatch);
             GUI.enabled = true;
             GUILayout.Label("Transport: " + session.Service.State + " / Clients: " + session.Service.ConnectedClientCount, labelStyle);
             GUILayout.Label("You control: Player " + session.Adapter.LocalPlayerIndex, labelStyle);
             GUILayout.Label(status, labelStyle);
+            if (session.Adapter.SessionAborted) GUILayout.Label(session.Adapter.SessionEndReason, labelStyle);
             if (session.Stream.Latest != null)
             {
                 var s = session.Stream.Latest;
-                GUILayout.Label(s.State + " / Player " + s.CurrentPlayer, labelStyle);
+                GUILayout.Label(s.CurrentPlayer < 0 ? s.State + " / Live" : s.State + " / Player " + s.CurrentPlayer, labelStyle);
                 GUILayout.Label("Health " + s.PlayerZero.Health + " / " + s.PlayerOne.Health + " | Craters " + s.CraterCount, labelStyle);
             }
             GUILayout.Label("After disconnect: wait for Stopped, then NEW SESSION on both peers. No ownership reclaim.", labelStyle);
@@ -178,9 +185,16 @@ namespace TankGame.Multiplayer
 
         private bool Fire()
         {
+            if (ReloadRemaining() > 0f) return false;
             bool accepted = session.Adapter.Fire(controls.Direction, controls.Power);
-            if (accepted) controls.CancelInput(false);
+            if (accepted && !session.Adapter.IsLiveBattle) controls.CancelInput(false);
             return accepted;
+        }
+
+        private float ReloadRemaining()
+        {
+            var packet = GetComponent<LanBattleFeatures>()?.Latest;
+            return packet == null ? 0f : session.Adapter.LocalPlayerIndex == 1 ? packet.reload1 : packet.reload0;
         }
 
         private NetworkTankState ObservedTank() => session.Stream.Latest == null ? default

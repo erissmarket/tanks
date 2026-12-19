@@ -112,3 +112,11 @@ InitTestScene*.unity*
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# Local handoff/build artifacts and unrelated extracted application files.
+/*_BurstDebugInformation_DoNotShip/
+/FETCH_HEAD
+/baltazzar-apk/
+/baltazzar-extracted/
+/codm60-xapk-comparison-report.pdf
+__pycache__/

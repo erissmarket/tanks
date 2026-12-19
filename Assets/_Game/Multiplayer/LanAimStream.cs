@@ -23,6 +23,7 @@ namespace TankGame.Multiplayer
         private void Update()
         {
             if (service == null || adapter == null) return;
+            if (adapter.SessionAborted) { Unbind(); return; }
             var current = service.IsRunning && service.State != MultiplayerState.Stopping ? service.NetworkManager : null;
             if (current != manager)
             {
@@ -49,7 +50,7 @@ namespace TankGame.Multiplayer
         }
         private void Receive(ulong sender, FastBufferReader reader)
         {
-            if (manager == null || manager.IsHost || !service.IsConnected || sender != NetworkManager.ServerClientId
+            if (manager == null || manager.IsHost || !service.IsConnected || adapter.SessionAborted || sender != NetworkManager.ServerClientId
                 || adapter.ObservedState != MatchState.TurnActive || reader.Length - reader.Position != AimObservation.WireSize) return;
             reader.ReadValueSafe(out AimObservation sample);
             if (sample.IsValid && sample.Session == adapter.SessionToken && sample.Turn == adapter.TurnToken && Buffer.HasValue)

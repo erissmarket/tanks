@@ -47,6 +47,12 @@ namespace TankGame.Tank
             body.linearVelocity = velocity;
         }
 
+        public void ConfigureSpeed(float speed)
+        {
+            if (!float.IsFinite(speed) || speed < 0) throw new ArgumentOutOfRangeException(nameof(speed));
+            movementSpeed = speed;
+        }
+
         private void FixedUpdate()
         {
             ProbeGround();

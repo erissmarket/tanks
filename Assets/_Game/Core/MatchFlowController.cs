@@ -14,6 +14,57 @@ namespace TankGame.Core
         private readonly HealthComponent[] health = new HealthComponent[2];
         private readonly Action[] deathHandlers = new Action[2];
         private Projectile activeProjectile;
+        private ShotContext activeShot;
+        private readonly HashSet<ShotContext> liveShots = new HashSet<ShotContext>();
+        private readonly float[] reload = new float[2];
+        public bool IsRealTime { get; private set; }
+        public float ReloadRemaining(int playerIndex) => reload[playerIndex];
+
+        internal void ConfigureRealTime(bool value)
+        {
+            if (matchRunning) throw new InvalidOperationException("Configure the battle style before starting.");
+            IsRealTime = value;
+        }
+
+        private void CompleteLiveShot(ShotContext shot)
+        {
+            shot.Completed -= CompleteLiveShot;
+            liveShots.Remove(shot);
+        }
+
+        private void CancelLiveShots()
+        {
+            foreach (var shot in liveShots)
+            {
+                shot.Completed -= CompleteLiveShot;
+                shot.Cancel();
+            }
+            liveShots.Clear();
+        }
+        private MatchRules rules;
+        private bool resolving;
+        private float shotElapsed, settleElapsed;
+        private readonly int[] scores = new int[2];
+        private readonly float[] creditedDamage = new float[2], startingHealth = new float[2];
+        public MatchEndReason EndReason { get; private set; }
+        public float RemainingTurnSeconds { get; private set; }
+        public int CompletedTurns { get; private set; }
+        public int MatchNumber { get; private set; }
+        public bool IsPaused { get; private set; }
+        public MatchRules Rules => rules;
+        public int GetScore(int index) => index >= 0 && index < 2 ? scores[index] : throw new ArgumentOutOfRangeException(nameof(index));
+        public void ConfigureRules(MatchRules value)
+        {
+            if (matchRunning) throw new InvalidOperationException("Configure rules before the match.");
+            rules = value != null ? value : throw new ArgumentNullException(nameof(value));
+            rules.Validate();
+        }
+        public void SetPaused(bool paused) { IsPaused = paused; }
+        public void Surrender(int index)
+        {
+            if (!matchRunning || index < 0 || index > 1) throw new InvalidOperationException("No active player to surrender.");
+            FinalResult = new MatchResult(1-index,index); EndReason = MatchEndReason.Surrender; EndMatch();
+        }
         private bool matchRunning;
         private bool coordinating;
         private bool endingMatch;
@@ -94,6 +145,12 @@ namespace TankGame.Core
                 completionPending = false;
                 deathPending = false;
                 FinalResult = null;
+                EndReason = MatchEndReason.None;
+                resolving = false; IsPaused = false; CompletedTurns = 0; MatchNumber++;
+                Array.Clear(reload, 0, reload.Length);
+                Array.Clear(scores,0,scores.Length);
+                Array.Clear(creditedDamage,0,creditedDamage.Length);
+                for(int i=0;i<2;i++)startingHealth[i]=health[i].CurrentHealth;
                 matchEndedNotified = false;
                 matchRunning = true;
                 SubscribeHealth();
@@ -105,7 +162,16 @@ namespace TankGame.Core
                     return;
                 turnManager.StartFirstTurn();
                 if (matchRunning && !deathPending)
-                    ActivateCurrentTurn();
+                {
+                    if (IsRealTime)
+                    {
+                        RemainingTurnSeconds = 120f;
+                        players[0].EnableControl();
+                        players[1].EnableControl();
+                        gameManager.ChangeState(MatchState.TurnActive);
+                    }
+                    else ActivateCurrentTurn();
+                }
             }
             finally
             {
@@ -114,11 +180,24 @@ namespace TankGame.Core
         }
 
         /// <summary>Register the initialized projectile returned by WeaponController.Fire immediately.</summary>
-        public void NotifyProjectileFired(Projectile projectile)
+        public void NotifyProjectileFired(Projectile projectile, float reloadSeconds = 2.8f)
         {
             ValidateRegistration();
+            if (IsRealTime)
+            {
+                var shot = projectile != null ? projectile.Shot : null;
+                if (!matchRunning || IsPaused || deathPending || gameManager.CurrentState != MatchState.TurnActive
+                    || !float.IsFinite(reloadSeconds) || reloadSeconds < .5f
+                    || shot == null || shot.OwnerPlayerIndex < 0 || shot.OwnerPlayerIndex >= reload.Length
+                    || shot.IsComplete || shot.IsCancelled || reload[shot.OwnerPlayerIndex] > 0f
+                    || !liveShots.Add(shot))
+                    throw new InvalidOperationException("Cannot register this shot while reloading or outside live combat.");
+                reload[shot.OwnerPlayerIndex] = reloadSeconds;
+                shot.Completed += CompleteLiveShot;
+                return;
+            }
             if (!matchRunning || coordinating || endingMatch
-                || gameManager.CurrentState != MatchState.TurnActive || activeProjectile != null)
+                || gameManager.CurrentState != MatchState.TurnActive || activeShot != null)
                 throw new InvalidOperationException("A projectile can only be registered during an active turn.");
             if (projectile == null)
                 throw new ArgumentNullException(nameof(projectile));
@@ -131,7 +210,10 @@ namespace TankGame.Core
             try
             {
                 activeProjectile = projectile;
-                activeProjectile.Completed += OnProjectileCompleted;
+                activeShot = projectile.Shot;
+                if (activeShot == null || activeShot.IsComplete || activeShot.IsCancelled) throw new ArgumentException("Projectile shot is not active.");
+                activeShot.Completed += OnShotCompleted;
+                shotElapsed = 0;
                 DisablePlayers();
                 if (matchRunning)
                     gameManager.ChangeState(MatchState.ProjectileFlying);
@@ -193,7 +275,23 @@ namespace TankGame.Core
             {
                 matchRunning = false;
                 completionPending = false;
+                var cancelled = activeShot;
                 DetachProjectile();
+                cancelled?.Cancel();
+                CancelLiveShots();
+                resolving = false; IsPaused = false;
+                if (EndReason == MatchEndReason.None) EndReason = MatchEndReason.Cancelled;
+                if (FinalResult != null && rules != null)
+                {
+                    if (FinalResult.IsDraw) { scores[0] += rules.drawScore; scores[1] += rules.drawScore; }
+                    else
+                    {
+                        int winner=FinalResult.WinnerPlayerIndex.Value;
+                        scores[winner] += rules.winScore + Mathf.FloorToInt(rules.survivalScore * Mathf.Clamp01(health[winner].CurrentHealth / health[winner].MaxHealth));
+                    }
+                }
+                if(EndReason==MatchEndReason.Cancelled)Array.Clear(scores,0,scores.Length);
+                else if(EndReason==MatchEndReason.Surrender && FinalResult!=null)scores[FinalResult.LoserPlayerIndex.Value]=0;
                 UnsubscribeHealth();
                 deathPending = false;
                 var errors = new List<Exception>();
@@ -246,13 +344,8 @@ namespace TankGame.Core
                     return;
                 if (TryEndFromHealth())
                     return;
-                ValidateRegistration();
-                DisablePlayers();
-                if (!matchRunning)
-                    return;
-                turnManager.AdvanceTurn();
-                if (matchRunning)
-                    ActivateCurrentTurn();
+                resolving = true; settleElapsed = 0;
+                if (rules == null) ResolveNextTurn();
             }
             catch (Exception completionError)
             {
@@ -266,10 +359,88 @@ namespace TankGame.Core
             }
         }
 
+        private void OnShotCompleted(ShotContext shot)
+        {
+            if (!ReferenceEquals(shot,activeShot)) return;
+            OnProjectileCompleted(activeProjectile);
+        }
+
+        private void ResolveNextTurn()
+        {
+            resolving = false;
+            if (!matchRunning || TryEndFromHealth()) return;
+            CompletedTurns++;
+            if (rules != null && CompletedTurns >= rules.maximumTurns)
+            {
+                FinalResult = new MatchResult(null,null); EndReason = MatchEndReason.TurnLimit; EndMatch(); return;
+            }
+            ValidateRegistration(); DisablePlayers();
+            if (!matchRunning) return;
+            turnManager.AdvanceTurn();
+            if (matchRunning) ActivateCurrentTurn();
+        }
+
+        private float? lavaFloorY;
+
+        internal void ConfigureLavaFloor(float surfaceY) => lavaFloorY = surfaceY;
+
+        private bool HasFallen(HealthComponent tank)
+        {
+            float y = tank.transform.position.y;
+            if (y < rules.killY) return true;
+            if (!lavaFloorY.HasValue) return false;
+            var tracks = tank.GetComponent<CapsuleCollider2D>();
+            return (tracks != null && tracks.enabled ? tracks.bounds.min.y : y) <= lavaFloorY.Value;
+        }
+
+        public void AdvanceSimulation(float dt)
+        {
+            if (!float.IsFinite(dt) || dt < 0) throw new ArgumentOutOfRangeException(nameof(dt));
+            if (!matchRunning || IsPaused || rules == null || coordinating) return;
+            // Both falls are evaluated before resolving the result, independent of callback order.
+            for (int i=0;i<2;i++) if (health[i] != null && health[i].CurrentHealth > 0 && HasFallen(health[i]))
+            { EndReason = MatchEndReason.Fall; health[i].Eliminate(); }
+            if (!matchRunning) return;
+            if (IsRealTime)
+            {
+                for (int i = 0; i < reload.Length; i++) reload[i] = Mathf.Max(0, reload[i] - dt);
+                RemainingTurnSeconds = Mathf.Max(0, RemainingTurnSeconds - dt);
+                if (RemainingTurnSeconds == 0 && !deathPending)
+                {
+                    FinalResult = new MatchResult(null, null);
+                    EndReason = MatchEndReason.TurnLimit;
+                    EndMatch();
+                }
+                return;
+            }
+            if (activeShot != null)
+            {
+                shotElapsed += dt;
+                if (shotElapsed >= rules.shotTimeoutSeconds) activeShot.Cancel();
+            }
+            if (gameManager.CurrentState == MatchState.TurnActive)
+            {
+                RemainingTurnSeconds = Mathf.Max(0,RemainingTurnSeconds-dt);
+                if (RemainingTurnSeconds == 0)
+                { DisablePlayers(); gameManager.ChangeState(MatchState.Resolving); resolving = true; settleElapsed = 0; }
+            }
+            if (resolving && matchRunning)
+            {
+                settleElapsed += dt;
+                bool settled = true;
+                foreach (var value in health)
+                { var body = value.GetComponent<Rigidbody2D>(); if (body != null && body.simulated && body.linearVelocity.sqrMagnitude > .04f) settled = false; }
+                if (settleElapsed >= rules.maximumSettleSeconds || (settleElapsed >= rules.minimumSettleSeconds && settled)) ResolveNextTurn();
+            }
+        }
+
+        private void Update() => AdvanceSimulation(Time.deltaTime);
+
         private void ActivateCurrentTurn()
         {
             if (deathPending)
                 return;
+            RemainingTurnSeconds = rules != null ? rules.turnSeconds : 0;
             players[turnManager.CurrentPlayerIndex].EnableControl();
             if (matchRunning && !deathPending)
                 gameManager.ChangeState(MatchState.TurnActive);
@@ -278,6 +449,7 @@ namespace TankGame.Core
         private void SubscribeHealth()
         {
             UnsubscribeHealth();
+            ExplosionDamage.DamageApplied += OnDamageApplied;
             int generation = ++matchGeneration;
             for (int index = 0; index < health.Length; index++)
             {
@@ -286,8 +458,20 @@ namespace TankGame.Core
             }
         }
 
+        private void OnDamageApplied(ShotContext shot, HealthComponent target, float loss)
+        {
+            if (!matchRunning || shot == null || (IsRealTime ? !liveShots.Contains(shot) : !ReferenceEquals(shot,activeShot)) || shot.IsCancelled || shot.OwnerPlayerIndex < 0 || shot.OwnerPlayerIndex > 1) return;
+            int owner = shot.OwnerPlayerIndex;
+            if (target == health[1-owner])
+            {
+                creditedDamage[owner]=Mathf.Min(startingHealth[1-owner],creditedDamage[owner]+loss);
+                scores[owner]=Mathf.FloorToInt(creditedDamage[owner]+.0001f);
+            }
+        }
+
         private void UnsubscribeHealth()
         {
+            ExplosionDamage.DamageApplied -= OnDamageApplied;
             for (int index = 0; index < health.Length; index++)
             {
                 if (!ReferenceEquals(health[index], null) && deathHandlers[index] != null)
@@ -309,7 +493,7 @@ namespace TankGame.Core
 
         private void LateUpdate()
         {
-            if (matchRunning && deathPending && !coordinating)
+            if (matchRunning && deathPending && !coordinating && activeShot == null && !IsPaused)
                 TryEndFromHealth();
         }
 
@@ -327,6 +511,7 @@ namespace TankGame.Core
             FinalResult = playerZeroDead && playerOneDead
                 ? new MatchResult(null, null)
                 : new MatchResult(playerZeroDead ? 1 : 0, playerZeroDead ? 0 : 1);
+            if (EndReason == MatchEndReason.None) EndReason = MatchEndReason.Elimination;
             EndMatch();
             return true;
         }
@@ -348,8 +533,8 @@ namespace TankGame.Core
 
         private void DetachProjectile()
         {
-            if (activeProjectile != null)
-                activeProjectile.Completed -= OnProjectileCompleted;
+            if (activeShot != null) activeShot.Completed -= OnShotCompleted;
+            activeShot = null;
             activeProjectile = null;
         }
 
@@ -379,7 +564,11 @@ namespace TankGame.Core
                 EndMatch();
             else
             {
+                var cancelled = activeShot;
                 DetachProjectile();
+                cancelled?.Cancel();
+                CancelLiveShots();
+                resolving = false; IsPaused = false;
                 UnsubscribeHealth();
                 DisablePlayers();
             }

@@ -25,6 +25,9 @@ namespace TankGame.Presentation
         {
             fire.onClick.AddListener(Fire);
             restart.onClick.AddListener(Restart);
+            // Runtime replacement controls retain the authored HUD assets and serialized wiring.
+            fire.gameObject.SetActive(false);
+            restart.gameObject.SetActive(false);
         }
 
         private void OnDisable()
@@ -44,9 +47,12 @@ namespace TankGame.Presentation
             restart.interactable = input.CanRestart;
             if (gameManager.CurrentState == MatchState.MatchEnded)
                 turnLabel.text = matchFlow.FinalResult == null ? "MATCH ENDED" : matchFlow.FinalResult.IsDraw
-                    ? "DRAW" : matchFlow.FinalResult.WinnerPlayerIndex == 0 ? "PLAYER WINS" : "ENEMY WINS";
+                    ? "DRAW" : (GameSessionConfiguration.Mode == GameMode.LocalTwoPlayers || GameSessionConfiguration.Mode == GameMode.RealTimeLocal)
+                    ? "PLAYER " + matchFlow.FinalResult.WinnerPlayerIndex + " WINS"
+                    : matchFlow.FinalResult.WinnerPlayerIndex == 0 ? "PLAYER WINS" : "ENEMY WINS";
             else if (gameManager.CurrentState == MatchState.TurnActive)
-                turnLabel.text = turnManager.CurrentPlayerIndex == 0 ? "PLAYER TURN" : "ENEMY TURN";
+                turnLabel.text = matchFlow.IsRealTime ? "LIVE BATTLE" : GameSessionConfiguration.Mode == GameMode.LocalTwoPlayers ? "PLAYER " + turnManager.CurrentPlayerIndex + " TURN"
+                    : turnManager.CurrentPlayerIndex == 0 ? "PLAYER TURN" : "ENEMY TURN";
             else turnLabel.text = gameManager.CurrentState == MatchState.ProjectileFlying ? "SHOT IN FLIGHT" : "RESOLVING";
         }
 

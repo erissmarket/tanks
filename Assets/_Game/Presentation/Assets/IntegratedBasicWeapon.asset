@@ -15,6 +15,24 @@ MonoBehaviour:
   weaponId: basic-shell
   weaponName: Basic Shell
   projectilePrefab: {fileID: 1567743675706068424, guid: 98d16ba1fdb614746aaecf2908e2e19e, type: 3}
-  baseDamage: 35
-  launchSpeed: 12
-  explosionRadius: 2
+  baseDamage: 25
+  launchSpeed: 40
+  explosionRadius: 2.15
+  damageSettings:
+    Enabled: 1
+    SmoothFalloff: 1
+    DirectMultiplier: 1.13
+    MinimumImpactFactor: 0.8
+    MaximumImpactFactor: 1.1
+    ReferenceSpeed: 36
+    GrazingMultiplier: 0.85
+    CoveredMultiplier: 0.2
+    MaximumDamageMultiplier: 1.5
+    CoverLayers:
+      serializedVersion: 2
+      m_Bits: 4294967291
+  ammunition: -1
+  shieldPenetration: 0
+  terrainMultiplier: 1.05
+  description: Reliable all-range shell. Unlimited ammo.
+  reloadSeconds: 2.1

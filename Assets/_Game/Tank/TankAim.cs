@@ -10,6 +10,17 @@ namespace TankGame.Tank
         [SerializeField, Range(0f, 90f)] private float maxAimAngle = 90f;
 
         public float CurrentAimAngle { get; private set; }
+        public float MinimumAimAngle => minAimAngle;
+        public float MaximumAimAngle => maxAimAngle;
+
+        /// <summary>Queries a local elevation without rotating the live turret.</summary>
+        public Vector2 PreviewWorldDirection(float angle)
+        {
+            if (!float.IsFinite(angle)) throw new ArgumentOutOfRangeException(nameof(angle));
+            float radians = Mathf.Clamp(angle, minAimAngle, maxAimAngle) * Mathf.Deg2Rad;
+            Transform frame = aimPivot != null && aimPivot.parent != null ? aimPivot.parent : transform;
+            return ((Vector2)frame.TransformVector(new Vector3(Mathf.Cos(radians), Mathf.Sin(radians)))).normalized;
+        }
 
         private void Awake()
         {
@@ -35,11 +46,36 @@ namespace TankGame.Tank
 
         public void SetWorldAimDirection(Vector2 direction)
         {
-            if (!float.IsFinite(direction.x) || !float.IsFinite(direction.y) || direction.sqrMagnitude < 0.000001f)
+            SetAimAngle(LocalAngle(direction));
+        }
+
+        private float LocalAngle(Vector2 direction)
+        {
+            if (!float.IsFinite(direction.x) || !float.IsFinite(direction.y) || !float.IsFinite(direction.sqrMagnitude)
+                || direction.sqrMagnitude < 0.000001f)
                 throw new ArgumentOutOfRangeException(nameof(direction));
             Transform reference = aimPivot != null && aimPivot.parent != null ? aimPivot.parent : transform;
             Vector2 local = reference.InverseTransformVector(direction);
-            SetAimAngle(Mathf.Atan2(local.y, local.x) * Mathf.Rad2Deg);
+            return Mathf.Clamp(Mathf.Atan2(local.y, local.x) * Mathf.Rad2Deg, minAimAngle, maxAimAngle);
+        }
+
+        /// <summary>Read-only queries use the authored pivot frame, including mirrored scale and body rotation.</summary>
+        public Vector2 ConstrainWorldDirection(Vector2 direction)
+        {
+            float angle = LocalAngle(direction) * Mathf.Deg2Rad;
+            Transform reference = aimPivot != null && aimPivot.parent != null ? aimPivot.parent : transform;
+            return ((Vector2)reference.TransformVector(new Vector3(Mathf.Cos(angle), Mathf.Sin(angle)))).normalized;
+        }
+
+        public Vector2 PreviewMuzzlePosition(Transform muzzle, Vector2 direction)
+        {
+            if (muzzle == null) throw new ArgumentNullException(nameof(muzzle));
+            float angle = LocalAngle(direction);
+            if (aimPivot == null || aimPivot.parent == null || !muzzle.IsChildOf(aimPivot)) return muzzle.position;
+            Transform frame = aimPivot.parent;
+            Vector3 offset = frame.InverseTransformPoint(muzzle.position) - aimPivot.localPosition;
+            offset = Quaternion.Euler(0, 0, angle - aimPivot.localEulerAngles.z) * offset;
+            return frame.TransformPoint(aimPivot.localPosition + offset);
         }
 
         private void OnValidate()

@@ -11,10 +11,10 @@ namespace TankGame.Multiplayer
     /// <summary>Host-owned command boundary. A queued client command is not an accepted command.</summary>
     public sealed class TankGameNetworkAdapter : MonoBehaviour
     {
-        private const string ContextMessage = "TankGame.Context.v3";
-        private const string ResultMessage = "TankGame.Result.v3";
-        private const string AimMessage = "TankGame.AimIntent.v3";
-        private const string AimResultMessage = "TankGame.AimResult.v3";
+        private const string ContextMessage = "TankGame.Context.v6";
+        private const string ResultMessage = "TankGame.Result.v6";
+        private const string AimMessage = "TankGame.AimIntent.v6";
+        private const string AimResultMessage = "TankGame.AimResult.v6";
         private NgoMultiplayerService service;
         private NetworkManager manager;
         private GameManager game;
@@ -25,6 +25,7 @@ namespace TankGame.Multiplayer
         private readonly Dictionary<ulong, ulong> lastSequences = new Dictionary<ulong, ulong>();
         private ulong? remoteOwner;
         private ulong nextSequence;
+        private ulong contextRevision, lastContextRevision;
         private readonly Dictionary<ulong, ulong> lastAimSequences = new Dictionary<ulong, ulong>();
         private readonly ulong[] appliedAim = new ulong[2];
         private readonly AimSampleCoalescer aimSamples = new AimSampleCoalescer();
@@ -37,11 +38,23 @@ namespace TankGame.Multiplayer
         public ulong SessionToken { get; private set; }
         public ulong TurnToken { get; private set; }
         public bool SessionAborted { get; private set; }
+        public string SessionEndReason { get; private set; } = "";
+        internal bool HasPlayingPeers => manager != null && manager.IsHost && remoteOwner.HasValue
+            && PlayerForSender(manager.LocalClientId) == 0 && PlayerForSender(remoteOwner.Value) == 1;
+        internal int PlayerForSender(ulong sender)
+        {
+            if (manager == null || !manager.IsHost || SessionAborted) return -1;
+            foreach (ulong peer in manager.ConnectedClientsIds)
+                if (peer == sender) return sender == manager.LocalClientId ? 0 : remoteOwner == sender ? 1 : -1;
+            return -1;
+        }
         public MatchState ObservedState { get; private set; }
         public int ObservedPlayerIndex { get; private set; } = -1;
         public bool CanSubmit => service != null && service.IsConnected && !SessionAborted
             && LocalPlayerIndex >= 0 && ObservedState == MatchState.TurnActive
-            && ObservedPlayerIndex == LocalPlayerIndex && SessionToken != 0;
+            && (ObservedPlayerIndex == LocalPlayerIndex || IsLiveBattle) && SessionToken != 0;
+
+        public bool IsLiveBattle => ObservedState == MatchState.TurnActive && ObservedPlayerIndex == -1;
 
         public event Action<ulong, ulong, GameplayCommandResult> CommandProcessed;
         public event Action SessionEnded;
@@ -63,6 +76,9 @@ namespace TankGame.Multiplayer
 
         public bool Move(float direction) => Submit(GameplayNetworkAction.Move, direction, 0f);
         public bool Stop() => Submit(GameplayNetworkAction.Stop, 0f, 0f);
+        public bool UseItem(BattleItem item) => Submit(GameplayNetworkAction.UseItem,(int)item,0);
+        public bool Surrender() => Submit(GameplayNetworkAction.Surrender,0,0);
+        public bool SelectWeapon(int slot) => Submit(GameplayNetworkAction.SelectWeapon, slot, 0);
         public bool Aim(float angle) => Submit(GameplayNetworkAction.Aim, angle, 0f);
         public bool Aim(Vector2 direction, float power)
         {
@@ -133,6 +149,7 @@ namespace TankGame.Multiplayer
             Unbind();
             manager = current;
             SessionAborted = false;
+            SessionEndReason = ""; contextRevision = lastContextRevision = 0;
             remoteOwner = null;
             lastSequences.Clear();
             lastAimSequences.Clear(); Array.Clear(appliedAim, 0, appliedAim.Length); aimSamples.Reset();
@@ -175,7 +192,8 @@ namespace TankGame.Multiplayer
         private void OnDisconnected(ulong id)
         {
             if (manager == null) return;
-            if ((manager.IsHost && remoteOwner == id) || id == manager.LocalClientId) AbortSession();
+            if ((manager.IsHost && remoteOwner == id) || id == manager.LocalClientId)
+                AbortSession(id == manager.LocalClientId ? "Connection to host lost." : "Other player disconnected.");
         }
 
         private void OnMatchState(MatchState previous, MatchState current)
@@ -193,14 +211,16 @@ namespace TankGame.Multiplayer
         {
             if (manager == null || !manager.IsHost) return;
             ObservedState = game != null ? game.CurrentState : MatchState.None;
-            ObservedPlayerIndex = turns != null ? turns.CurrentPlayerIndex : -1;
+            ObservedPlayerIndex = turns != null && flow?.IsRealTime != true ? turns.CurrentPlayerIndex : -1;
+            ulong revision = ++contextRevision;
             foreach (ulong id in manager.ConnectedClientsIds)
             {
                 if (id == manager.LocalClientId) continue;
                 int slot = remoteOwner == id ? 1 : -1;
-                using (var writer = new FastBufferWriter(30, Allocator.Temp))
+                using (var writer = new FastBufferWriter(38, Allocator.Temp))
                 {
                     writer.WriteValueSafe(GameplayNetworkCommand.ProtocolVersion);
+                    writer.WriteValueSafe(revision);
                     writer.WriteValueSafe(SessionToken); writer.WriteValueSafe(TurnToken);
                     writer.WriteValueSafe(slot); writer.WriteValueSafe((int)ObservedState);
                     writer.WriteValueSafe(ObservedPlayerIndex); writer.WriteValueSafe(SessionAborted);
@@ -211,15 +231,18 @@ namespace TankGame.Multiplayer
 
         private void OnContext(ulong sender, FastBufferReader reader)
         {
-            if (manager == null || manager.IsServer || sender != NetworkManager.ServerClientId || reader.Length - reader.Position != 30) return;
+            if (manager == null || manager.IsServer || !service.IsConnected || SessionAborted
+                || sender != NetworkManager.ServerClientId || reader.Length - reader.Position != 38) return;
             reader.ReadValueSafe(out byte version); if (version != GameplayNetworkCommand.ProtocolVersion) return;
+            reader.ReadValueSafe(out ulong revision); if (revision <= lastContextRevision) return;
             reader.ReadValueSafe(out ulong session); reader.ReadValueSafe(out ulong turn);
             reader.ReadValueSafe(out int slot); reader.ReadValueSafe(out int state);
             reader.ReadValueSafe(out int player); reader.ReadValueSafe(out bool aborted);
-            if (slot < -1 || slot > 1 || state < 0 || state > (int)MatchState.MatchEnded || player < -1 || player > 1) return;
+            if (session == 0 || slot < -1 || slot > 1 || state < 0 || state > (int)MatchState.MatchEnded || player < -1 || player > 1) return;
+            lastContextRevision = revision;
             SessionToken = session; TurnToken = turn; LocalPlayerIndex = slot;
             ObservedState = (MatchState)state; ObservedPlayerIndex = player;
-            SessionAborted = aborted;
+            if (aborted) AbortSession("Other player disconnected. Start a new session.");
         }
 
         private void OnCommand(ulong sender, FastBufferReader reader)
@@ -251,8 +274,11 @@ namespace TankGame.Multiplayer
                 {
                     switch (command.Action)
                     {
+                        case GameplayNetworkAction.UseItem: actions.UseItem(command.PlayerIndex,(BattleItem)(int)command.X); break;
+                        case GameplayNetworkAction.Surrender: actions.Surrender(command.PlayerIndex); break;
                         case GameplayNetworkAction.Move: actions.Move(command.PlayerIndex, command.X); break;
                         case GameplayNetworkAction.Stop: actions.Stop(command.PlayerIndex); break;
+                        case GameplayNetworkAction.SelectWeapon: actions.SelectWeapon(command.PlayerIndex, (int)command.X); break;
                         case GameplayNetworkAction.Aim: actions.Aim(command.PlayerIndex, command.X); break;
                         case GameplayNetworkAction.Fire: actions.Fire(command.PlayerIndex, new Vector2(command.X, command.Y), command.Power); break;
                         case GameplayNetworkAction.AimPower: actions.Aim(command.PlayerIndex, new Vector2(command.X, command.Y), command.Power); break;
@@ -288,7 +314,7 @@ namespace TankGame.Multiplayer
                 || (!disposable && lastSequences.TryGetValue(sender, out ulong previous) && command.Sequence <= previous)
                 || (command.Action == GameplayNetworkAction.AimPower && lastAimSequences.TryGetValue(sender, out ulong previousAim) && command.Sequence <= previousAim)) return GameplayCommandResult.Stale;
             if (!game.isActiveAndEnabled || !flow.isActiveAndEnabled || game.CurrentState != MatchState.TurnActive
-                || turns.CurrentPlayerIndex != slot || players[slot] == null
+                || (flow.IsRealTime ? !HasPlayingPeers : turns.CurrentPlayerIndex != slot) || players[slot] == null
                 || (players[slot] is UnityEngine.Object player && player == null)
                 || players[slot].PlayerIndex != slot || !players[slot].CanAct) return GameplayCommandResult.WrongTurn;
             return GameplayCommandResult.Accepted;
@@ -322,10 +348,13 @@ namespace TankGame.Multiplayer
                 try { handler(sender, sequence, result); } catch (Exception error) { Debug.LogException(error); }
         }
 
-        private void AbortSession()
+        private void AbortSession(string reason = "Session ended.")
         {
             if (SessionAborted) return;
             SessionAborted = true;
+            SessionEndReason = service != null && !string.IsNullOrEmpty(service.LastDisconnectReason) ? service.LastDisconnectReason : reason;
+            remoteOwner = null; aimSamples.Reset();
+            if (manager == null || !manager.IsHost) { LocalPlayerIndex = -1; ObservedState = MatchState.MatchEnded; ObservedPlayerIndex = -1; }
             if (manager != null && manager.IsHost && flow != null && game != null
                 && game.CurrentState != MatchState.None && game.CurrentState != MatchState.MatchEnded) flow.EndMatch();
             if (manager != null && manager.IsHost) BroadcastContext();

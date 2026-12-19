@@ -4,12 +4,15 @@ using UnityEngine;
 
 namespace TankGame.Core
 {
-    public enum GameMode { VsComputer, LanMultiplayer }
+    public enum GameMode { VsComputer = 0, LanMultiplayer = 1, LocalTwoPlayers = 2, RealTimeVsComputer = 3, RealTimeLocal = 4, RealTimeLan = 5 }
 
     /// <summary>Menu choices for this application session; no gameplay objects persist across scenes.</summary>
     public static class GameSessionConfiguration
     {
         public static GameMode Mode { get; private set; } = GameMode.VsComputer;
+        public static bool IsLan => Mode == GameMode.LanMultiplayer || Mode == GameMode.RealTimeLan;
+        public static bool WantsRealTime => Mode == GameMode.RealTimeVsComputer || Mode == GameMode.RealTimeLocal || Mode == GameMode.RealTimeLan;
+        public static bool HasComputer => Mode == GameMode.VsComputer || Mode == GameMode.RealTimeVsComputer;
         public static AIDifficulty Difficulty { get; private set; } = AIDifficulty.Normal;
 
         public static void SelectMode(GameMode mode)

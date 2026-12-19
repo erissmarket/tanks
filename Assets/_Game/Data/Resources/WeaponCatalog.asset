@@ -1,0 +1,25 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 12016d5287cd4197bbd61669c420e52b, type: 3}
+  m_Name: WeaponCatalog
+  m_EditorClassIdentifier: Assembly-CSharp::TankGame.Data.WeaponCatalog
+  weapons:
+  - {fileID: 11400000, guid: ee454cce595d0514bb30c03e11e432c5, type: 2}
+  - {fileID: 11400000, guid: cabef70869bcebe438ef627c78fe41c1, type: 2}
+  - {fileID: 11400000, guid: 92af71366e35324419278ba3227ea985, type: 2}
+  - {fileID: 11400000, guid: 89029397b93deb24084fa6930fad98b5, type: 2}
+  - {fileID: 11400000, guid: 7ec79b5db4cd056489eae1a6730faf10, type: 2}
+  - {fileID: 11400000, guid: 36687fda9a76dbd4cb5e0e235927c898, type: 2}
+  - {fileID: 11400000, guid: 7bbb12419588b2346954be30379a622a, type: 2}
+  - {fileID: 11400000, guid: 09fa4789a10d70b44860d5aec0f0b1f0, type: 2}
+  - {fileID: 11400000, guid: 56c661969c1d4a6f9fddeea1b5ec1eee, type: 2}
+  - {fileID: 11400000, guid: a5fb58ec49d54a33a38ef124e6fd84e3, type: 2}

@@ -4,6 +4,8 @@ using TankGame.Core;
 using TankGame.Tank;
 using TankGame.Terrain;
 using TankGame.Projectiles;
+using TankGame.Data;
+using TankGame.Weapons;
 using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
@@ -13,7 +15,7 @@ namespace TankGame.Multiplayer
     /// <summary>Small 10 Hz observation stream; only a host reads simulation state.</summary>
     public sealed class TankGameStateStream : MonoBehaviour
     {
-        private const string PresentationRequest = "TankGame.PresentationRequest.v3";
+        private const string PresentationRequest = "TankGame.PresentationRequest.v6";
         private NgoMultiplayerService service;
         private TankGameNetworkAdapter adapter;
         private NetworkManager manager;
@@ -23,6 +25,7 @@ namespace TankGame.Multiplayer
         private TankController zero, one;
         private DestructibleTerrain terrain;
         private Projectile tracked;
+        private int shotWeapon;
         private ulong frame, shot, completedShot;
         private Vector2 completionPosition;
         private float nextSend;
@@ -62,6 +65,7 @@ namespace TankGame.Multiplayer
                         && projectile.IsInitialized && !projectile.IsFinished)
                     {
                         ClearProjectile(); tracked = projectile; shot++;
+                        shotWeapon = WeaponCatalog.IndexOf((projectile.OwnerPlayerIndex == 0 ? zero : one).GetComponent<WeaponController>().CurrentWeapon);
                         tracked.Completed += OnCompleted;
                         break;
                     }
@@ -71,10 +75,11 @@ namespace TankGame.Multiplayer
 
         private void OnCompleted(Projectile projectile)
         {
+            if (projectile != tracked || adapter.SessionAborted) return;
             completedShot = shot;
             completionPosition = projectile.transform.position;
             if (projectile.HasImpacted)
-                PublishPresentation(GameplayPresentationKind.ProjectileImpacted, projectile.ImpactPosition, projectile.ExplosionRadius);
+                PublishPresentation(GameplayPresentationKind.ProjectileImpacted, projectile.ImpactPosition, projectile.ExplosionRadius, shotWeapon);
             ClearProjectile();
             nextSend = 0f;
         }
@@ -86,6 +91,7 @@ namespace TankGame.Multiplayer
             {
                 Unbind(); ResetObservations(0); return;
             }
+            if (adapter.SessionAborted) { Unbind(); ResetObservations(0); presentationHistory.Clear(); return; }
             var current = service.NetworkManager;
             if (current != manager)
             {
@@ -116,17 +122,18 @@ namespace TankGame.Multiplayer
 
         private void SendSnapshot()
         {
-            if (manager == null || !manager.IsHost || !service.IsConnected || adapter.SessionToken == 0) return;
+            if (manager == null || !manager.IsHost || !service.IsConnected || adapter.SessionAborted || adapter.SessionToken == 0) return;
             if (game == null || turns == null || flow == null || zero == null || one == null) return;
             nextSend = Time.unscaledTime + 1f / Mathf.Clamp(SnapshotRate, 1f, 60f);
             var result = flow.FinalResult;
             bool active = tracked != null && !tracked.IsFinished;
-            var snapshot = new GameplayNetworkState(adapter.SessionToken, ++frame, game.CurrentState, turns.CurrentPlayerIndex,
+            var snapshot = new GameplayNetworkState(adapter.SessionToken, ++frame, game.CurrentState, flow.IsRealTime ? -1 : turns.CurrentPlayerIndex,
                 result == null ? -2 : result.IsDraw ? -1 : result.WinnerPlayerIndex.Value,
                 Capture(zero), Capture(one), shot, active, active ? tracked.OwnerPlayerIndex : -1,
                 active ? (Vector2)tracked.transform.position : Vector2.zero,
                 active ? tracked.GetComponent<Rigidbody2D>().linearVelocity : Vector2.zero,
-                completedShot, completionPosition, terrain != null ? terrain.CraterCount : 0);
+                completedShot, completionPosition, terrain != null ? terrain.CraterCount : 0, shotWeapon,
+                active ? tracked.GetComponent<Rigidbody2D>().rotation : 0);
             Publish(snapshot);
             LanAimDiagnostics.Snapshot(this, snapshot, true, manager.ConnectedClientsIds.Count - 1);
             using (var writer = new FastBufferWriter(GameplayNetworkState.WireSize, Allocator.Temp))
@@ -143,12 +150,13 @@ namespace TankGame.Multiplayer
             var health = tank.GetComponent<HealthComponent>();
             return new NetworkTankState(tank.transform.position, tank.transform.eulerAngles.z,
                 tank.Aim.CurrentAimAngle, health.CurrentHealth, health.MaxHealth,
-                adapter.GetMovementRemaining(tank.PlayerIndex), adapter.GetShotPower(tank.PlayerIndex));
+                adapter.GetMovementRemaining(tank.PlayerIndex), adapter.GetShotPower(tank.PlayerIndex),
+                WeaponCatalog.IndexOf(tank.GetComponent<WeaponController>().CurrentWeapon));
         }
 
         private void Receive(ulong sender, FastBufferReader reader)
         {
-            if (manager == null || !service.IsConnected || manager.IsServer || sender != NetworkManager.ServerClientId
+            if (manager == null || !service.IsConnected || adapter.SessionAborted || manager.IsServer || sender != NetworkManager.ServerClientId
                 || reader.Length - reader.Position != GameplayNetworkState.WireSize) return;
             reader.ReadValueSafe(out GameplayNetworkState state);
             ResetObservations(adapter.SessionToken);
@@ -176,10 +184,10 @@ namespace TankGame.Multiplayer
             catch (Exception error) { Debug.LogException(error); }
         }
 
-        private void PublishPresentation(GameplayPresentationKind kind, Vector2 position, float radius)
+        private void PublishPresentation(GameplayPresentationKind kind, Vector2 position, float radius, int weaponIndex = 0)
         {
-            if (manager == null || !manager.IsHost || !service.IsConnected || adapter.SessionToken == 0) return;
-            var entry = new GameplayPresentationEvent(adapter.SessionToken, ++presentationSequence, kind, position, radius);
+            if (manager == null || !manager.IsHost || !service.IsConnected || adapter.SessionAborted || adapter.SessionToken == 0) return;
+            var entry = new GameplayPresentationEvent(adapter.SessionToken, ++presentationSequence, kind, position, radius, false, weaponIndex);
             presentationHistory.Add(entry);
             foreach (ulong id in manager.ConnectedClientsIds)
                 if (id != manager.LocalClientId) SendPresentation(id, entry);
@@ -187,7 +195,7 @@ namespace TankGame.Multiplayer
 
         private void OnPresentationRequest(ulong id, FastBufferReader reader)
         {
-            if (manager == null || !manager.IsHost || !service.IsConnected || id == manager.LocalClientId
+            if (manager == null || !manager.IsHost || !service.IsConnected || adapter.SessionAborted || id == manager.LocalClientId
                 || reader.Length - reader.Position != sizeof(ulong)) return;
             reader.ReadValueSafe(out ulong token);
             if (token != adapter.SessionToken) return;
@@ -208,7 +216,7 @@ namespace TankGame.Multiplayer
 
         private void ReceivePresentation(ulong sender, FastBufferReader reader)
         {
-            if (manager == null || manager.IsServer || !service.IsConnected || sender != NetworkManager.ServerClientId
+            if (manager == null || manager.IsServer || !service.IsConnected || adapter.SessionAborted || sender != NetworkManager.ServerClientId
                 || reader.Length - reader.Position != GameplayPresentationEvent.WireSize) return;
             reader.ReadValueSafe(out GameplayPresentationEvent entry);
             ResetObservations(adapter.SessionToken);

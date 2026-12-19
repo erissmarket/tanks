@@ -6,7 +6,7 @@ namespace TankGame.Multiplayer
     /// <summary>Disposable presentation observations; no health, damage, position or lifecycle state.</summary>
     public struct AimObservation : INetworkSerializable
     {
-        public const string MessageName = "TankGame.AimObservation.v3";
+        public const string MessageName = "TankGame.AimObservation.v6";
         public const int WireSize = 57;
         public byte Version;
         public ulong Session, Turn, Frame, ZeroSequence, OneSequence;

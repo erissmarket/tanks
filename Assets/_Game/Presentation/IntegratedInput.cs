@@ -21,21 +21,57 @@ namespace TankGame.Presentation
         private readonly bool[] held = new bool[5];
         private bool moving;
         private int pointerFrame = -1;
-        private GameplayTouchControls controls;
+        private GameplayTouchControls controls, secondControls;
+        private TrajectoryPreview secondPreview;
         private bool focused = true, paused;
+        private TrajectoryPreview preview;
+        private ulong turnGeneration;
+        public int LocalPlayerIndex => GameSessionConfiguration.Mode == GameMode.LocalTwoPlayers ? turns.CurrentPlayerIndex : 0;
+        private BackendTestPlayerController ActiveController => LocalPlayerIndex == 0 ? player
+            : LocalPlayerIndex == 1 ? bootstrap.PlayerAt(1) : null;
+        private TankAim ActiveAim => LocalPlayerIndex == 0 ? aim : bootstrap.PlayerAt(1).GetComponent<TankAim>();
 
         private void OnEnable()
         {
+            if (gameManager != null) gameManager.StateChanged += OnStateChanged;
             if (controls == null) controls = gameObject.AddComponent<GameplayTouchControls>();
             controls.enabled = true;
-            controls.Bind(() => CanAct, value => actions.Move(0, value), StopIfAuthorized,
-                (direction, power) => actions.Aim(0, direction, power), Fire,
-                direction => AimPowerJoystick.Constrain(direction, false, aim.transform.eulerAngles.z),
-                () => aim.WorldAimDirection, () => actions.GetMovementRemaining(0), false);
+            controls.Bind(() => CanAct, value => actions.Move(LocalPlayerIndex, value), StopIfAuthorized,
+                (direction, power) => actions.Aim(LocalPlayerIndex, direction, power), Fire,
+                direction => actions.ConstrainAimDirection(LocalPlayerIndex, direction),
+                () => ActiveAim.WorldAimDirection, () => actions.GetMovementRemaining(Mathf.Max(0, LocalPlayerIndex)), true,
+                ownership: () => turnGeneration, reload: () => actions.ReloadRemaining(Mathf.Max(0, LocalPlayerIndex)),
+                splitLayout: true, sharedSlot: SharedBattle ? 0 : -1);
+            if (SharedBattle)
+            {
+                var second = bootstrap.PlayerAt(1);
+                var secondAim = second.GetComponent<TankAim>();
+                if (secondControls == null) secondControls = gameObject.AddComponent<GameplayTouchControls>();
+                secondControls.enabled = true;
+                secondControls.Bind(() => CanActAs(1), value => actions.Move(1, value),
+                    () => { if (CanActAs(1)) actions.Stop(1); },
+                    (direction, power) => actions.Aim(1, direction, power),
+                    () => FireFor(1, secondAim, secondControls.Power),
+                    direction => actions.ConstrainAimDirection(1, direction),
+                    () => secondAim.WorldAimDirection, () => actions.GetMovementRemaining(1), true,
+                    ownership: () => turnGeneration, reload: () => actions.ReloadRemaining(1),
+                    splitLayout: true, sharedSlot: 1);
+                if (secondPreview == null) secondPreview = gameObject.AddComponent<TrajectoryPreview>();
+                secondPreview.enabled = true;
+                secondPreview.Bind(() => secondControls.CanInteract, () => actions.GetShotPreview(1, secondAim.WorldAimDirection, secondControls.Power));
+            }
+            if (preview == null) preview = gameObject.AddComponent<TrajectoryPreview>();
+            preview.enabled = true;
+            preview.Bind(() => CanAct && controls.CanInteract, () => actions.GetShotPreview(LocalPlayerIndex, ActiveAim.WorldAimDirection, controls.Power));
+            foreach (var button in holdButtons) button.gameObject.SetActive(false);
         }
 
+        private static bool SharedBattle => GameSessionConfiguration.Mode == GameMode.RealTimeLocal;
+        internal bool CanActAs(int slot) => isActiveAndEnabled && focused && !paused && gameManager.CurrentState == MatchState.TurnActive
+            && (GameSessionConfiguration.WantsRealTime || turns.CurrentPlayerIndex == slot)
+            && bootstrap.PlayerAt(slot).CanAct;
         public bool CanAct => isActiveAndEnabled && focused && !paused && gameManager.CurrentState == MatchState.TurnActive
-            && turns.CurrentPlayerIndex == 0 && player.CanAct;
+            && LocalPlayerIndex >= 0 && CanActAs(LocalPlayerIndex);
         public bool CanRestart => bootstrap.CanRestart;
 
         public void Hold(int command, bool pressed)
@@ -45,7 +81,7 @@ namespace TankGame.Presentation
             held[command] = pressed && CanAct;
             if (!pressed && command < 2 && moving)
             {
-                if (CanAct) actions.Stop(0);
+                if (CanAct) actions.Stop(LocalPlayerIndex);
                 moving = false;
             }
         }
@@ -53,10 +89,16 @@ namespace TankGame.Presentation
         public void Fire()
         {
             pointerFrame = Time.frameCount;
-            if (!CanAct) return;
-            Vector2 tip = barrel.TransformPoint(new Vector3(0.45f, 0f, 0f));
-            Vector2 basis = barrel.TransformPoint(new Vector3(-0.45f, 0f, 0f));
-            actions.Fire(0, tip - basis, controls != null ? controls.Power : 1f);
+            if (!CanAct || actions.ReloadRemaining(LocalPlayerIndex) > 0f) return;
+            FireFor(LocalPlayerIndex, ActiveAim, controls != null ? controls.Power : 1f);
+        }
+
+        private void FireFor(int slot, TankAim turret, float power)
+        {
+            if (!CanActAs(slot) || actions.ReloadRemaining(slot) > 0f) return;
+            int weapon = actions.GetSelectedWeaponIndex(slot);
+            if (weapon < 0 || actions.GetAmmunition(slot, weapon) == 0) return;
+            actions.Fire(slot, turret != null ? turret.WorldAimDirection : (Vector2)barrel.TransformVector(Vector3.right), power);
         }
 
         public void Restart()
@@ -79,9 +121,9 @@ namespace TankGame.Presentation
                 move = (keyboard.dKey.isPressed ? 1f : 0f) - (keyboard.aKey.isPressed ? 1f : 0f);
                 elevation = (keyboard.wKey.isPressed ? 1f : 0f) - (keyboard.sKey.isPressed ? 1f : 0f);
             }
-            if (move != 0f) { actions.Move(0, move); moving = true; }
-            else if (moving) { actions.Stop(0); moving = false; }
-            if (elevation != 0f) actions.Aim(0, aim.CurrentAimAngle + elevation * aimRate * Time.deltaTime);
+            if (move != 0f) { actions.Move(LocalPlayerIndex, move); moving = true; }
+            else if (moving) { actions.Stop(LocalPlayerIndex); moving = false; }
+            if (elevation != 0f) actions.Aim(LocalPlayerIndex, ActiveAim.CurrentAimAngle + elevation * aimRate * Time.deltaTime);
             if (keyboard != null && !pointer && keyboard.spaceKey.wasPressedThisFrame) Fire();
         }
 
@@ -92,11 +134,30 @@ namespace TankGame.Presentation
             System.Array.Clear(held, 0, held.Length);
         }
 
-        private void OnDisable() { Clear(); if (controls != null) controls.enabled = false; }
+        private void OnStateChanged(MatchState previous, MatchState current)
+        {
+            if (current != MatchState.TurnActive) { Clear(); if (controls != null) controls.CancelInput(false); }
+            if (current == MatchState.TurnActive || current == MatchState.Starting) turnGeneration++;
+            if (current != MatchState.TurnActive) secondControls?.CancelInput(false);
+            if (current == MatchState.Starting)
+            {
+                controls?.ResetForMatch();
+                secondControls?.ResetForMatch();
+            }
+        }
+        private void OnDisable()
+        {
+            if (gameManager != null) gameManager.StateChanged -= OnStateChanged;
+            Clear(); if (controls != null) controls.enabled = false;
+            if (preview != null) preview.enabled = false;
+            if (secondControls != null) secondControls.enabled = false;
+            if (secondPreview != null) secondPreview.enabled = false;
+        }
         private void StopIfAuthorized()
         {
             if (actions != null && actions.isActiveAndEnabled && gameManager != null && gameManager.CurrentState == MatchState.TurnActive
-                && turns.CurrentPlayerIndex == 0 && player.CanAct) actions.Stop(0);
+                && LocalPlayerIndex >= 0 && CanActAs(LocalPlayerIndex))
+                actions.Stop(LocalPlayerIndex);
         }
         private void OnApplicationFocus(bool focus) { if (!focus) Clear(); focused = focus; }
         private void OnApplicationPause(bool pause) { if (pause) Clear(); paused = pause; }

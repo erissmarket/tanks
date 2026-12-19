@@ -1,0 +1,48 @@
+{
+  "date": "2026-12-19",
+  "unity": "6000.5.10f1",
+  "source_base_commit": "98a271e",
+  "runtime_source_count": 103,
+  "editor_reference_compile": {
+    "exit_code": 0,
+    "warnings_as_errors": true
+  },
+  "android_il2cpp_reference_compile": {
+    "exit_code": 0,
+    "warnings_as_errors": true,
+    "native_il2cpp_build": false
+  },
+  "editor_validation_tool_compile": {
+    "exit_code": 0,
+    "warnings_as_errors": true
+  },
+  "discovery_tests": {
+    "passed": 61,
+    "build_errors": 0,
+    "build_warnings": 0
+  },
+  "static_source_checks": {
+    "passed": true,
+    "duplicate_project_guids": 0,
+    "missing_meta_files": 0,
+    "unresolved_serialized_guids": 0,
+    "manifest_lock_mismatches": 0
+  },
+  "preservation": {
+    "retained_original_files_byte_identical": 503,
+    "unexpected_modified_original_files": [],
+    "removed_snapshot_entries": 297,
+    "intentional_changes": [
+      "Assets/Settings/Renderer2D.asset",
+      "Packages/manifest.json",
+      "Tools/Tests/LanDiscoveryTests.csproj",
+      "Tools/Tests/README.md"
+    ]
+  },
+  "unity_runtime_and_apk": {
+    "status": "blocked",
+    "editor_exit": 198,
+    "reason": "No valid Unity Editor license found. Please activate your license."
+  },
+  "device_acceptance": "not performed"
+}
